@@ -22,7 +22,35 @@ function resize(){const w=$('view').clientWidth,h=$('view').clientHeight;if(!w||
 function resetInputs(){keys.clear();actions.clear();joy.id=null;joy.x=joy.y=0;stick.firstElementChild.style.transform='';drag=null;oneUse=oneJump=false;attackClick=shotClick=0;pendingNetworkActions.use=pendingNetworkActions.jump=false;}
 function setNetworkBusy(busy){networkBusy=busy;$('hostMatch').disabled=busy;$('joinMatch').disabled=busy;}
 function setNetworkStatus(text){$('networkStatus').textContent=text;}
-function socketServerUrl(){const queryWs=new URLSearchParams(location.search).get('ws')?.trim(),configured=queryWs||window.SANTA_SUCCESSOR_CONFIG?.wsUrl?.trim(),fallback=`${location.protocol}//${location.hostname}:${location.port==='8000'?'3001':location.port||'3001'}`;const raw=(configured||fallback).replace(/^wss:/i,'https:').replace(/^ws:/i,'http:');try{return new URL(raw).origin}catch{throw new Error('WS_URL must be a valid WebSocket or HTTP URL.')}}
+
+function socketServerUrl() {
+  const queryWs = new URLSearchParams(location.search)
+    .get('ws')
+    ?.trim();
+
+  const configured = window.SANTA_SUCCESSOR_CONFIG?.wsUrl?.trim();
+
+  // Local preview uses the separate local multiplayer server.
+  // Render uses the same origin for the game and Socket.IO.
+  const fallback =
+    ['localhost', '127.0.0.1'].includes(location.hostname) &&
+    location.port === '8000'
+      ? `${location.protocol}//${location.hostname}:3001`
+      : location.origin;
+
+  const raw = (queryWs || configured || fallback)
+    .replace(/^wss:/i, 'https:')
+    .replace(/^ws:/i, 'http:');
+
+  try {
+    return new URL(raw).origin;
+  } catch {
+    throw new Error(
+      'WS_URL must be a valid WebSocket or HTTP URL.'
+    );
+  }
+}
+
 function loadSocketClient(){if(window.io)return Promise.resolve();if(!socketScriptPromise)socketScriptPromise=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=`${socketServerUrl()}/socket.io/socket.io.js`;script.onload=()=>{if(window.io)resolve();else{socketScriptPromise=null;reject(new Error('Socket.IO client did not load.'))}};script.onerror=()=>{socketScriptPromise=null;reject(new Error('Could not load multiplayer client from WS_URL. Start the Siege server or configure WS_URL.'))};document.head.append(script)});return socketScriptPromise;}
 function configureSocket(){
  if(!socket){
