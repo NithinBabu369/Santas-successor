@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Santa's Successor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="ui.css">
+  <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.181.2/build/three.module.js","three/addons/":"https://unpkg.com/three@0.181.2/examples/jsm/"}}</script>
+  <script src="config.js"></script>
+</head>
+<body>
+  <main id="view"></main>
+  <div id="hud" hidden>
+    <div id="sockets" class="card"></div>
+    <div id="objective" class="card"><small id="phase">01 / THE RELIC HUNT</small><strong id="goal"></strong><span id="detail"></span></div>
+    <button id="mute" class="card" aria-label="Toggle sound">♫</button>
+    <div id="toast" role="status"></div>
+    <div id="aim">·</div>
+    <div id="encounter" class="card" hidden><div id="enemyTitle"></div><div class="meter"><i id="enemyFill"></i></div><small id="enemyHealth"></small></div>
+    <div id="prompt" hidden><kbd>E</kbd> <span id="promptText"></span></div>
+    <div id="vitals" class="card"><small id="hero"></small><div class="meter"><i id="hpFill"></i></div><div id="vitalsRow"><span id="hp"></span><span id="seal"></span></div><div id="buff"></div></div>
+    <div id="guide">WASD MOVE &nbsp; SHIFT SPRINT &nbsp; SPACE JUMP &nbsp; DRAG ORBIT<br> LMB CLAYMORE &nbsp; RMB CROSSBOW &nbsp; E INTERACT</div>
+    <div id="touch"><div id="stick" data-joystick><i></i></div><div id="touchActions"><button id="jump">↑<em>JUMP</em></button><button id="use">◇<em>USE</em></button><button id="shoot">➶<em>BOLT</em></button><button id="slash">⚔<em>SLASH</em></button></div></div>
+  </div>
+  <section id="menu">
+    <div class="menuPane">
+      <div class="eyebrow">❄ &nbsp; THE YULEKEEP CHRONICLES &nbsp; ❄</div>
+      <h1>Santa's<br><em>Successor</em></h1>
+      <div class="crest">✧ ━━ ◆ ━━ ✧</div>
+      <p>With Santa’s retirement, the ancient Frost Throne of Yulekeep stands empty. Recover the lost relics, break the castle guards, and prove yourself worthy of the crown—together or alone.</p>
+      <small class="label">CHOOSE YOUR CHAMPION</small>
+      <div id="heroes">
+        <button data-hero="0" aria-pressed="true"><b>✦</b>Frost Vanguard</button>
+        <button data-hero="1" aria-pressed="false"><b>➶</b>North Pole Scout</button>
+        <button data-hero="2" aria-pressed="false"><b>♜</b>Nutcracker Guard</button>
+      </div>
+      <small class="label">CHOOSE A MATCH MODE</small>
+      <div id="modeSelect">
+        <button data-mode="solo" aria-pressed="true"><b>SOLO MATCH</b><span>Free-for-all; rivals do not interrupt a throne hold.</span></button>
+        <button data-mode="team" aria-pressed="false"><b>TEAM MATCH</b><span>Choose North or South; opponents contest the throne.</span></button>
+      </div>
+      <div id="soloOptions"><button id="start" disabled>Start solo match <span>→</span></button><div class="mode">LOCAL MATCH <i></i> 2 AI RIVALS</div></div>
+      <div id="multiplayerOptions">
+        <label class="inputLabel" for="playerName">PLAYER NAME<input id="playerName" maxlength="16" value="Holiday Hero" autocomplete="nickname"></label>
+        <div class="networkActions"><button id="hostMatch">Host multiplayer</button><input id="joinCode" maxlength="6" placeholder="ROOM CODE" aria-label="Room code"><button id="joinMatch">Join</button></div>
+        <div id="networkStatus" role="status"></div>
+        <div id="onlineLobby" hidden>
+          <div class="roomHeading"><span>ROOM <strong id="roomCode"></strong></span><span id="seatCount"></span></div>
+          <div id="roomPlayers"></div>
+          <div id="teamPicker" hidden><small>CHOOSE YOUR TEAM</small><div class="teamActions"><button data-team="north">North Team</button><button data-team="south">South Team</button></div></div>
+          <div id="botSettings" hidden><label class="inputLabel" for="botCount">HOST BOTS<input id="botCount" type="number" min="0" step="1" value="3"></label><button id="applyBots">Apply bot count</button></div>
+          <div class="lobbyActions"><button id="leaveRoom">Leave room</button><button id="launchMatch" hidden>Start match <span>→</span></button></div>
+        </div>
+      </div>
+      <div id="bootError" role="alert"></div>
+    </div>
+  </section>
+  <section id="end" hidden>
+    <div class="menuPane"><div class="eyebrow">❄ &nbsp; SIEGE REPORT &nbsp; ❄</div><h2 id="result"></h2><p id="resultText"></p><button id="replay">Play again <span>→</span></button></div>
+  </section>
+  <script>addEventListener('error',e=>{const node=document.getElementById('bootError');if(node&&document.getElementById('start').disabled)node.textContent='The keep could not load. Refresh the preview to retry.'},true);</script>
+  <script type="module" src="game.js"></script>
+</body>
+</html>
