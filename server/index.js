@@ -60,6 +60,10 @@ app.get('/siege/config.js', (req, res) => {
 app.use('/siege', express.static(gameRoot));
 
 const io = new Server(httpServer, {
+  // Hosted servers can pause the event loop; don't declare a healthy socket
+  // dead because a couple of heartbeats were late.
+  pingInterval: 25000,
+  pingTimeout: 60000,
   allowRequest: (req, callback) => callback(null, isAllowedOrigin(req.headers.origin, req)),
   cors: {
     origin: true,

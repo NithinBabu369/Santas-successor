@@ -17,7 +17,7 @@ const rObjs=[0,1,2].map(i=>{const obj=relic(scene,i),r=ring(scene,relicColors[i]
 // Hosted servers may broadcast well below 30 Hz. Remote actors are extrapolated
 // from the newest authoritative snapshot, so they stay smooth between packets.
 const FIXED_NET_STEP=1/30;
-let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer();const stick=$('stick');let freeLook=false,pointerLocked=false;
+let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer();const stick=$('stick');let freeLook=false,pointerLocked=false,reconnecting=false,rejoinTimer=null,lastRoomCode='',lastPlayerId='';
 const localPlayer=()=>match.players.find(a=>a.id===localId)||match.players[0];
 const isLocalVictory=(s=match,winnerId=s.winner)=>{const winner=s.players.find(a=>a.id===winnerId),local=s.players.find(a=>a.id===localId);return s.mode==='team'?Boolean(winner?.team&&winner.team===local?.team):winnerId===localId;};
 function heroRig(player){let rig=heroRigs.get(player.id);if(!rig||rig.style!==player.style){if(rig){scene.remove(rig.root);scene.remove(rig.shadow)}rig=makeRig(scene,'hero',player.style);rig.style=player.style;heroRigs.set(player.id,rig)}return rig;}
@@ -27,6 +27,7 @@ function setNetworkBusy(busy){networkBusy=busy;$('hostMatch').disabled=busy;$('j
 function setNetworkStatus(text){$('networkStatus').textContent=text;}
 function releasePointerLock(){if(document.pointerLockElement===canvas)document.exitPointerLock()}
 function fallbackFromPointerLock(){if(!freeLook)return;setFreeLook(false);hud.toast('Pointer lock unavailable · using drag to orbit.');}
+function clearRejoinState(){reconnecting=false;clearTimeout(rejoinTimer);lastRoomCode='';lastPlayerId='';}
 function setFreeLook(on){
  freeLook=Boolean(on);
  const button=$('freeLook');button.setAttribute('aria-pressed',String(freeLook));button.textContent=freeLook?'FREE LOOK ●':'FREE LOOK';
@@ -65,14 +66,28 @@ function socketServerUrl() {
 function loadSocketClient(){if(window.io)return Promise.resolve();if(!socketScriptPromise)socketScriptPromise=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=`${socketServerUrl()}/socket.io/socket.io.js`;script.onload=()=>{if(window.io)resolve();else{socketScriptPromise=null;reject(new Error('Socket.IO client did not load.'))}};script.onerror=()=>{socketScriptPromise=null;reject(new Error('Could not load multiplayer client from WS_URL. Start the Siege server or configure WS_URL.'))};document.head.append(script)});return socketScriptPromise;}
 function configureSocket(){
  if(!socket){
-  socket=window.io(`${socketServerUrl()}/siege`,{autoConnect:false,transports:['websocket','polling'],tryAllTransports:true});
+  socket=window.io(`${socketServerUrl()}/siege`,{autoConnect:false,transports:['websocket','polling'],tryAllTransports:true,reconnection:true,reconnectionAttempts:Infinity,reconnectionDelay:500,reconnectionDelayMax:3000,pingInterval:25000,pingTimeout:60000});
+  socket.on('connect',()=>{
+   if(!reconnecting||!(networkGame||room))return;
+   reconnecting=false;clearTimeout(rejoinTimer);setNetworkStatus('Reconnecting to your match…');
+   emitRequest('siege:rejoin',{code:lastRoomCode,id:lastPlayerId}).then(result=>{
+    if(result?.ok){localId=socket.id;lastPlayerId=socket.id;if(room)room.hostId=result.room.hostId;if(networkGame)networkGame.hostId=result.room.hostId;match.localPlayerId=localId;setNetworkStatus('Reconnected.');hud.toast('Reconnected to your match.');}
+    else leaveOnlineMatch(result?.error||'Could not rejoin the match.');
+   });
+  });
   socket.on('siege:lobby',next=>{room=next;updateLobby(next)});
   socket.on('siege:started',next=>startOnlineMatch(next));
   socket.on('siege:state',applyMatchSnapshot);
-  socket.on('siege:closed',message=>{setNetworkStatus(message);if(status==='won'||status==='lost'){networkGame=null;room=null;return;}if(networkGame||room)leaveOnlineMatch(message)});
+  socket.on('siege:closed',message=>{clearRejoinState();setNetworkStatus(message);if(status==='won'||status==='lost'){networkGame=null;room=null;return;}if(networkGame||room)leaveOnlineMatch(message)});
   socket.on('siege:error',setNetworkStatus);
   socket.on('connect_error',error=>setNetworkStatus(`Multiplayer connection failed: ${error.message}`));
-  socket.on('disconnect',()=>{if(status==='won'||status==='lost'){networkGame=null;room=null;return;}if(networkGame||room)leaveOnlineMatch('Connection to the match server was lost.')});
+  socket.on('disconnect',()=>{
+   if(status==='won'||status==='lost'){networkGame=null;room=null;return;}
+   if(networkGame||room){
+    reconnecting=true;setNetworkStatus('Connection lost · reconnecting…');clearTimeout(rejoinTimer);
+    rejoinTimer=setTimeout(()=>{if(reconnecting)leaveOnlineMatch('Could not reconnect to the match server.')},25000);
+   }
+  });
  }
  return socket;
 }
@@ -95,19 +110,19 @@ function updateLobby(next){
  setNetworkStatus(current.status==='playing'?'Match in progress':`${current.mode==='team'?'Team':'Solo'} lobby · ${participantCount<current.minParticipants?`need ${current.minParticipants-participantCount} more players or bots`:current.mode==='team'&&teams.size<2&&!current.bots?'need players on both teams':'ready to start'}`);
 }
 function startOnlineMatch(lobby){
- fx.unlock();room=lobby;selectedMode=lobby.mode;localId=socket.id;match=createMatch(selected,{mode:lobby.mode,localId,players:lobby.players.map(player=>({id:player.id,name:player.name,heroIndex:player.heroIndex,team:player.team,isHost:player.isHost})),bots:lobby.bots});match.localPlayerId=localId;
+ fx.unlock();room=lobby;lastRoomCode=lobby.code;lastPlayerId=socket.id;selectedMode=lobby.mode;localId=socket.id;match=createMatch(selected,{mode:lobby.mode,localId,players:lobby.players.map(player=>({id:player.id,name:player.name,heroIndex:player.heroIndex,team:player.team,isHost:player.isHost})),bots:lobby.bots});match.localPlayerId=localId;
  networkGame={hostId:lobby.hostId};networkInputsClock=0;inputSeq=0;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);
  const p=localPlayer();localPrediction={...p};localAction={nextAt:0,attackUntil:0,mode:'melee'};selected=p.style;status='playing';resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;
 }
 function leaveOnlineMatch(message='Returned to lobby.'){
- releasePointerLock();
+ releasePointerLock();clearRejoinState();
  networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('hud').hidden=true;$('end').hidden=true;$('menu').hidden=false;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';setNetworkStatus(message);
 }
 function updateMode(mode){if(room?.status==='waiting')return;selectedMode=mode;document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));$('soloOptions').hidden=mode!=='solo';$('teamPicker').hidden=true;}
 for(const button of document.querySelectorAll('[data-mode]'))button.addEventListener('click',()=>updateMode(button.dataset.mode));
 function validPlayerName(){const name=String($('playerName').value||'').trim();if(!name||name.length>16)throw new Error('Enter a player name between 1 and 16 characters.');return name;}
-async function hostMatch(){if(networkBusy)return;setNetworkBusy(true);try{const name=validPlayerName();setNetworkStatus('Connecting to multiplayer server…');await connectSocket();const response=await emitRequest('siege:host',{name,mode:selectedMode,heroIndex:selected,bots:Number($('botCount').value)});if(!response.ok)throw new Error(response.error);room=response.room;updateLobby(room);}catch(error){setNetworkStatus(error.message)}finally{setNetworkBusy(false);}}
-async function joinMatch(){if(networkBusy)return;setNetworkBusy(true);try{const name=validPlayerName();const code=String($('joinCode').value||'').trim().toUpperCase();if(code.length<4)throw new Error('Enter a valid room code to join.');$('joinCode').value=code;setNetworkStatus('Connecting to multiplayer server…');await connectSocket();const response=await emitRequest('siege:join',{name,code,heroIndex:selected});if(!response.ok)throw new Error(response.error);room=response.room;updateLobby(room);}catch(error){setNetworkStatus(error.message)}finally{setNetworkBusy(false);}}
+async function hostMatch(){if(networkBusy)return;setNetworkBusy(true);try{const name=validPlayerName();setNetworkStatus('Connecting to multiplayer server…');await connectSocket();const response=await emitRequest('siege:host',{name,mode:selectedMode,heroIndex:selected,bots:Number($('botCount').value)});if(!response.ok)throw new Error(response.error);room=response.room;lastRoomCode=room.code;lastPlayerId=socket.id;updateLobby(room);}catch(error){setNetworkStatus(error.message)}finally{setNetworkBusy(false);}}
+async function joinMatch(){if(networkBusy)return;setNetworkBusy(true);try{const name=validPlayerName();const code=String($('joinCode').value||'').trim().toUpperCase();if(code.length<4)throw new Error('Enter a valid room code to join.');$('joinCode').value=code;setNetworkStatus('Connecting to multiplayer server…');await connectSocket();const response=await emitRequest('siege:join',{name,code,heroIndex:selected});if(!response.ok)throw new Error(response.error);room=response.room;lastRoomCode=room.code;lastPlayerId=socket.id;updateLobby(room);}catch(error){setNetworkStatus(error.message)}finally{setNetworkBusy(false);}}
 async function applyBotCount(){const count=Number($('botCount').value);if(!Number.isSafeInteger(count)||count<0){setNetworkStatus('Enter a non-negative whole number of bots.');return}const response=await emitRequest('siege:bots',{count});if(!response.ok)setNetworkStatus(response.error);}
 async function chooseTeam(team){const response=await emitRequest('siege:team',{team});if(!response.ok)setNetworkStatus(response.error);}
 async function chooseHero(heroIndex){if(room?.status==='waiting'&&socket?.connected){const response=await emitRequest('siege:hero',{heroIndex});if(!response.ok)setNetworkStatus(response.error);}}
@@ -122,10 +137,10 @@ function moveJoy(e){const r=stick.getBoundingClientRect(),x=e.clientX-r.left-r.w
 function releaseJoy(e){if(joy.id!==e.pointerId)return;joy.id=null;joy.x=joy.y=0;stick.firstElementChild.style.transform='';}
 stick.addEventListener('pointerdown',e=>{if(joy.id!==null)return;e.preventDefault();joy.id=e.pointerId;cap(stick,e.pointerId);moveJoy(e);});stick.addEventListener('pointermove',e=>{if(joy.id===e.pointerId)moveJoy(e)});for(const e of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(e,releaseJoy);
 for(const id of ['jump','use','shoot','slash']){const btn=$(id);btn.addEventListener('pointerdown',e=>{e.preventDefault();cap(btn,e.pointerId);if(id==='use')oneUse=true;if(id==='jump')oneJump=true;if(id==='shoot')shotClick=.18;if(id==='slash')attackClick=.19;actions.set(e.pointerId,id);});for(const type of ['pointerup','pointercancel','lostpointercapture'])btn.addEventListener(type,e=>actions.delete(e.pointerId));btn.addEventListener('click',e=>{if(e.detail!==0)return;if(id==='use')oneUse=true;if(id==='jump')oneJump=true;if(id==='shoot')shotClick=.18;if(id==='slash')attackClick=.19;});}
-function start(){releasePointerLock();fx.unlock();status='playing';localId='you';networkGame=null;localPrediction=null;networkVisuals.clear();match=createMatch(selected);match.localPlayerId=localId;resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;}
+function start(){releasePointerLock();clearRejoinState();fx.unlock();status='playing';localId='you';networkGame=null;localPrediction=null;networkVisuals.clear();match=createMatch(selected);match.localPlayerId=localId;resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;}
 $('start').addEventListener('click',start);$('hostMatch').addEventListener('click',hostMatch);$('joinMatch').addEventListener('click',joinMatch);$('joinCode').addEventListener('input',e=>{e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});$('joinCode').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();joinMatch();}});$('applyBots').addEventListener('click',applyBotCount);$('launchMatch').addEventListener('click',launchOnlineMatch);document.querySelectorAll('[data-team]').forEach(button=>button.addEventListener('click',()=>chooseTeam(button.dataset.team)));
  $('leaveRoom').addEventListener('click',()=>{if(socket?.connected)socket.emit('siege:leave');leaveOnlineMatch('Left the multiplayer room.')});
-$('replay').addEventListener('click',()=>{releasePointerLock();if(socket?.connected&&(networkGame||room))socket.emit('siege:leave');networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('end').hidden=true;$('hud').hidden=true;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';$('menu').hidden=false;});
+$('replay').addEventListener('click',()=>{releasePointerLock();clearRejoinState();if(socket?.connected&&(networkGame||room))socket.emit('siege:leave');networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('end').hidden=true;$('hud').hidden=true;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';$('menu').hidden=false;});
 for(const b of document.querySelectorAll('[data-hero]'))b.addEventListener('click',()=>{selected=Number(b.dataset.hero);match=createMatch(selected);document.querySelectorAll('[data-hero]').forEach(c=>c.setAttribute('aria-pressed',c===b));chooseHero(selected);});
 $('mute').addEventListener('click',()=>{muted=!muted;fx.setMuted(muted);$('mute').textContent=muted?'♪×':'♫';$('mute').setAttribute('aria-pressed',muted);if(!muted)fx.unlock();});
 $('freeLook').addEventListener('click',()=>setFreeLook(!freeLook));

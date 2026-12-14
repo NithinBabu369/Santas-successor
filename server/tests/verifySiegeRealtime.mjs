@@ -138,7 +138,7 @@ const guardedPlayer = host.last('siege:state').args[0].players.find((player) => 
 assert.equal(guardedPlayer.inside, false, 'client pose sync must not bypass the locked castle gate');
 assert.ok(guardedPlayer.pos[2] >= -23.3, `client pose sync must clamp at locked gate (-23.28), got ${guardedPlayer.pos[2]}`);
 
-for (const player of players) player.receive('disconnect');
+for (const player of players) { player.receive('siege:leave'); player.receive('disconnect'); }
 assert.equal(manager.roomCount, 0);
 
 for (const mode of ['solo', 'team']) {
@@ -155,7 +155,7 @@ for (const mode of ['solo', 'team']) {
   assert.equal(botHost.last('siege:state').args[0].tick, botState.tick, 'silent ticks must not emit a snapshot');
   manager.tick();
   assert.equal(botHost.last('siege:state').args[0].tick, botState.tick + 2, 'the next tick emits one snapshot');
-  botHost.receive('disconnect');
+  botHost.receive('siege:leave'); botHost.receive('disconnect');
 }
 assert.equal(manager.roomCount, 0);
 
@@ -169,7 +169,24 @@ for (let index = 1; index < 10; index += 1) {
 const extra = connect(namespace, 'capacity-extra');
 assert.equal(request(extra, 'siege:join', { name: 'Extra', code: capacityRoom.code, heroIndex: 0 }).ok, false);
 assert.equal(manager.roomCount, 1);
-for (const socket of namespace.sockets) socket.receive('disconnect');
+for (const socket of namespace.sockets) { socket.receive('siege:leave'); socket.receive('disconnect'); }
 assert.equal(manager.roomCount, 0);
 
-console.log('[PASS] Authoritative Siege rooms: lobby limits, team balance, host bots, fixed ticks, input simulation, and compact room snapshots');
+// A transient drop keeps the room alive and lets the host reclaim the seat.
+const rejoinHost = connect(namespace, 'rejoin-host');
+const rejoinRoom = request(rejoinHost, 'siege:host', { name: 'Rejoin', mode: 'solo', heroIndex: 0, bots: 3 }).room;
+assert.equal(request(rejoinHost, 'siege:start').ok, true);
+rejoinHost.receive('disconnect');
+assert.equal(manager.roomCount, 1, 'a dropped host must not destroy the room immediately');
+const reconnected = connect(namespace, 'rejoin-host-new');
+const rejoined = request(reconnected, 'siege:rejoin', { code: rejoinRoom.code, id: 'rejoin-host' });
+assert.equal(rejoined.ok, true, `host should reclaim their seat: ${rejoined.error}`);
+assert.equal(rejoined.room.hostId, 'rejoin-host-new');
+manager.tick();
+const reclaimed = reconnected.last('siege:state').args[0].players.find((player) => player.id === 'rejoin-host-new');
+assert.equal(reclaimed.ai, false, 'rejoined host must be human-controlled again');
+reconnected.receive('siege:leave');
+reconnected.receive('disconnect');
+assert.equal(manager.roomCount, 0);
+
+console.log('[PASS] Authoritative Siege rooms: lobby limits, team balance, host bots, fixed ticks, input simulation, snapshots, and reconnect/rejoin');

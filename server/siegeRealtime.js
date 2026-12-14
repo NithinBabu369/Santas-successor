@@ -205,16 +205,38 @@ function validateBotCount(value) {
   return count;
 }
 
-function detach(socket, namespace, notify = true) {
+function detach(socket, namespace, notify = true, reconnectGrace = false) {
   const room = findRoom(socket);
   if (!room) return;
   if (room.hostId === socket.id) {
-    namespace.to(room.code).emit('siege:closed', 'The host left the match.');
-    rooms.delete(room.code);
+    // A dropped connection must not destroy the room: Render can restart or
+    // recycle a socket mid-match. Keep the seat for a short grace period so
+    // the host can reconnect and rejoin the same game.
+    if (!reconnectGrace) {
+      namespace.to(room.code).emit('siege:closed', 'The host left the match.');
+      rooms.delete(room.code);
+    } else {
+      room.hostGoneAt = Date.now();
+      const actor = room.status === 'playing' && room.game?.players.find((player) => player.id === socket.id);
+      if (actor) {
+        actor.ai = true;
+        actor.delay = 0;
+      }
+      setTimeout(() => {
+        if (room.hostGoneAt && Date.now() - room.hostGoneAt >= 60_000 && rooms.get(room.code) === room) {
+          rooms.delete(room.code);
+          namespace.to(room.code).emit('siege:closed', 'The host did not reconnect.');
+        }
+      }, 60_000).unref?.();
+    }
   } else {
-    room.players = room.players.filter((player) => player.id !== socket.id);
-    room.inputs.delete(socket.id);
-    room.poseTimes?.delete(socket.id);
+    // Keep the seat on a transient drop so a reconnect can restore it. An
+    // explicit `siege:leave` (reconnectGrace = false) still removes it.
+    if (!reconnectGrace) {
+      room.players = room.players.filter((player) => player.id !== socket.id);
+      room.inputs.delete(socket.id);
+      room.poseTimes?.delete(socket.id);
+    }
     if (room.status === 'playing') {
       const actor = room.game?.players.find((player) => player.id === socket.id);
       if (actor) {
@@ -279,7 +301,8 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
           inputs: new Map(),
           poseTimes: new Map(),
           game: null,
-          tick: 0
+          tick: 0,
+          hostGoneAt: 0
         };
         rooms.set(room.code, room);
         socket.join(room.code);
@@ -309,6 +332,39 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
         socket.join(room.code);
         reply(ack, { room: publicRoom(room) });
         emitLobby(namespace, room);
+      } catch (error) {
+        reply(ack, null, error.message);
+      }
+    });
+
+    socket.on('siege:rejoin', (payload, ack) => {
+      try {
+        const code = String(payload?.code || '').trim().toUpperCase();
+        const room = rooms.get(code);
+        if (!room) throw new Error('That room is no longer available.');
+        const previousId = String(payload?.id || '');
+        const player = room.players.find((entry) => entry.id === previousId);
+        if (!player) throw new Error('Your seat is no longer available.');
+        if (socket.rooms.has(code)) throw new Error('You are already in this room.');
+        const wasHost = room.hostId === previousId;
+        player.id = socket.id;
+        if (wasHost) room.hostId = socket.id;
+        room.hostGoneAt = 0;
+        room.inputs.delete(previousId);
+        room.poseTimes?.delete(previousId);
+        if (room.status === 'playing') {
+          const actor = room.game?.players.find((entry) => entry.id === previousId);
+          if (actor) {
+            actor.id = socket.id;
+            actor.ai = false;
+            actor.delay = 0;
+          }
+          if (room.game?.holder === previousId) room.game.holder = socket.id;
+        }
+        socket.join(room.code);
+        reply(ack, { room: publicRoom(room) });
+        emitLobby(namespace, room);
+        if (room.status === 'playing') namespace.to(room.code).emit('siege:started', publicRoom(room));
       } catch (error) {
         reply(ack, null, error.message);
       }
@@ -443,7 +499,7 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
       reply(ack, { left: true });
     });
 
-    socket.on('disconnect', () => detach(socket, namespace));
+    socket.on('disconnect', () => detach(socket, namespace, true, true));
   });
 
   return {
