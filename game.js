@@ -5,6 +5,7 @@ import {makeRig,pose} from './rig.js';
 import {createMatch,step,dist,alive,move} from './rules.js';
 import {buildEffects} from './effects.js';
 import {makeHUD,$} from './hud.js';
+import {createNetBuffer,resetNetBuffer,pushSnapshot,advanceNetClock,sampleActor} from './netBuffer.js';
 const scene=new T.Scene();scene.fog=new T.FogExp2(0x9a91ae,.0135);
 const camera=new T.PerspectiveCamera(52,1,.094,196);
 const renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,1.35));renderer.outputColorSpace=T.SRGBColorSpace;renderer.setClearColor(0x8183a2);$('view').append(renderer.domElement);const canvas=renderer.domElement;
@@ -13,8 +14,11 @@ const world=buildWorld(scene), fx=buildEffects(scene), hud=makeHUD();
 const heroRigs=new Map();const mobRigs=['krampus','goblin','goblin','guardian','relicBoss','relicMinion','relicBoss','relicMinion','relicBoss','relicMinion','gateWarden'].map(k=>makeRig(scene,k));
 const playerPointer=ring(scene,0xc6f4fb,0,.051,0,1,.06,.65);playerPointer.geometry.dispose();playerPointer.geometry=new T.RingGeometry(.90,1,12,1,Math.PI*.41,Math.PI*.18);
 const rObjs=[0,1,2].map(i=>{const obj=relic(scene,i),r=ring(scene,relicColors[i],0,.069,0,1.38,.065,.86);return {obj,r}});const passObj=item(scene,'castlePass'),passRing=ring(scene,0xffd06f,0,.076,0,.8,.07,.86);const iObjs=createMatch().items.map(({x,z,type})=>{const o=item(scene,type),r=ring(scene,{cocoa:0xf3b36a,shield:0x69f0ab,ward:0xc990ff}[type],x,.076,z,.68,.05,.69);o.position.set(x,.75,z);return {o,r}});
-const FIXED_NET_STEP=1/30,INTERP_DELAY_MS=58;
-let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),actorTimeline=new Map();const stick=$('stick');
+// Render remote actors 100 ms (~3 server ticks) behind the newest snapshot.
+// The buffer in netBuffer.js advances at a steady rate so hostile network
+// jitter on hosted servers cannot make actors stutter or snap.
+const FIXED_NET_STEP=1/30,INTERP_DELAY_MS=100;
+let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer({delayMs:INTERP_DELAY_MS});const stick=$('stick');
 const localPlayer=()=>match.players.find(a=>a.id===localId)||match.players[0];
 const isLocalVictory=(s=match,winnerId=s.winner)=>{const winner=s.players.find(a=>a.id===winnerId),local=s.players.find(a=>a.id===localId);return s.mode==='team'?Boolean(winner?.team&&winner.team===local?.team):winnerId===localId;};
 function heroRig(player){let rig=heroRigs.get(player.id);if(!rig||rig.style!==player.style){if(rig){scene.remove(rig.root);scene.remove(rig.shadow)}rig=makeRig(scene,'hero',player.style);rig.style=player.style;heroRigs.set(player.id,rig)}return rig;}
@@ -85,11 +89,11 @@ function updateLobby(next){
 }
 function startOnlineMatch(lobby){
  fx.unlock();room=lobby;selectedMode=lobby.mode;localId=socket.id;match=createMatch(selected,{mode:lobby.mode,localId,players:lobby.players.map(player=>({id:player.id,name:player.name,heroIndex:player.heroIndex,team:player.team,isHost:player.isHost})),bots:lobby.bots});match.localPlayerId=localId;
- networkGame={hostId:lobby.hostId};networkInputsClock=0;inputSeq=0;lastSnapshotTick=-1;networkVisuals.clear();actorTimeline.clear();
+ networkGame={hostId:lobby.hostId};networkInputsClock=0;inputSeq=0;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);
  const p=localPlayer();localPrediction={...p};localAction={nextAt:0,attackUntil:0,mode:'melee'};selected=p.style;status='playing';resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;
 }
 function leaveOnlineMatch(message='Returned to lobby.'){
- networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();actorTimeline.clear();room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('hud').hidden=true;$('end').hidden=true;$('menu').hidden=false;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';setNetworkStatus(message);
+ networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('hud').hidden=true;$('end').hidden=true;$('menu').hidden=false;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';setNetworkStatus(message);
 }
 function updateMode(mode){if(room?.status==='waiting')return;selectedMode=mode;document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));$('soloOptions').hidden=mode!=='solo';$('teamPicker').hidden=true;}
 for(const button of document.querySelectorAll('[data-mode]'))button.addEventListener('click',()=>updateMode(button.dataset.mode));
@@ -113,7 +117,7 @@ for(const id of ['jump','use','shoot','slash']){const btn=$(id);btn.addEventList
 function start(){fx.unlock();status='playing';localId='you';networkGame=null;localPrediction=null;networkVisuals.clear();match=createMatch(selected);match.localPlayerId=localId;resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;}
 $('start').addEventListener('click',start);$('hostMatch').addEventListener('click',hostMatch);$('joinMatch').addEventListener('click',joinMatch);$('joinCode').addEventListener('input',e=>{e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});$('joinCode').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();joinMatch();}});$('applyBots').addEventListener('click',applyBotCount);$('launchMatch').addEventListener('click',launchOnlineMatch);document.querySelectorAll('[data-team]').forEach(button=>button.addEventListener('click',()=>chooseTeam(button.dataset.team)));
  $('leaveRoom').addEventListener('click',()=>{if(socket?.connected)socket.emit('siege:leave');leaveOnlineMatch('Left the multiplayer room.')});
-$('replay').addEventListener('click',()=>{if(socket?.connected&&(networkGame||room))socket.emit('siege:leave');networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();actorTimeline.clear();room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('end').hidden=true;$('hud').hidden=true;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';$('menu').hidden=false;});
+$('replay').addEventListener('click',()=>{if(socket?.connected&&(networkGame||room))socket.emit('siege:leave');networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('end').hidden=true;$('hud').hidden=true;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';$('menu').hidden=false;});
 for(const b of document.querySelectorAll('[data-hero]'))b.addEventListener('click',()=>{selected=Number(b.dataset.hero);match=createMatch(selected);document.querySelectorAll('[data-hero]').forEach(c=>c.setAttribute('aria-pressed',c===b));chooseHero(selected);});
 $('mute').addEventListener('click',()=>{muted=!muted;fx.setMuted(muted);$('mute').textContent=muted?'♪×':'♫';$('mute').setAttribute('aria-pressed',muted);if(!muted)fx.unlock();});
 function input(){const has=(a,b)=>keys.has(a)||keys.has(b),touch=Math.hypot(joy.x,joy.y);const x=(+has('d','arrowright')-has('a','arrowleft'))+(touch>.14?joy.x:0),z=(+has('s','arrowdown')-has('w','arrowup'))+(touch>.14?joy.y:0);const c=Math.cos(yaw),s=Math.sin(yaw);return {x:x*c+z*s,z:z*c-x*s,angle:yaw,run:keys.has('shift')||touch>.85,jump:oneJump,use:oneUse,shoot:keys.has('f')||shotClick>0||[...actions.values()].includes('shoot'),melee:keys.has('q')||attackClick>0||[...actions.values()].includes('slash')};}
@@ -122,25 +126,18 @@ function applyMatchSnapshot(packet){
  if(!networkGame||!packet)return;
  if(Number.isFinite(packet.tick)&&packet.tick<lastSnapshotTick)return;
  if(Number.isFinite(packet.tick))lastSnapshotTick=packet.tick;
- const snapAt=performance.now();
  const sync=(previous,rows)=>{const existing=new Map(previous.map(a=>[a.id,a]));return rows.map(({pos,vel,relic,...fields})=>Object.assign(existing.get(fields.id)||{},fields,{x:pos[0],y:pos[1],z:pos[2],vx:vel[0],vy:vel[1],vz:vel[2],carry:relic}))};
  match.players=sync(match.players,packet.players);match.mobs=sync(match.mobs,packet.mobs);const actors=new Map([...match.players,...match.mobs].map(a=>[a.id,a]));
- for(const actor of actors.values()){
-  if(actor.id===localId)continue;
-  const prev=actorTimeline.get(actor.id);
-  if(!prev||prev.inside!==actor.inside||Math.hypot(actor.x-prev.currX,actor.z-prev.currZ)>6){
-   actorTimeline.set(actor.id,{prevX:actor.x,prevY:actor.y,prevZ:actor.z,prevAngle:actor.angle,prevT:snapAt,currX:actor.x,currY:actor.y,currZ:actor.z,currAngle:actor.angle,currT:snapAt,inside:actor.inside});
-  }else{
-   actorTimeline.set(actor.id,{prevX:prev.currX,prevY:prev.currY,prevZ:prev.currZ,prevAngle:prev.currAngle,prevT:prev.currT,currX:actor.x,currY:actor.y,currZ:actor.z,currAngle:actor.angle,currT:Math.max(prev.currT+1,snapAt),inside:actor.inside});
-  }
- }
+ // Poses are timestamped with the authoritative server tick, not packet arrival time.
+ const poses=new Map();
+ for(const actor of actors.values())poses.set(actor.id,{x:actor.x,y:actor.y,z:actor.z,angle:actor.angle});
+ pushSnapshot(snapshotBuffer,packet.tick,poses);
  match.relicGuards=packet.relicGuardIds.map(id=>actors.get(id)).filter(Boolean);match.gateWarden=actors.get(packet.gateWardenId);match.guardian=actors.get(packet.guardianId);
  match.relics=packet.relics.map(a=>({...a}));match.pass={...packet.pass};match.items=packet.items.map(a=>({...a}));match.bolts=packet.bolts.map(({ownerId,...bolt})=>({...bolt,owner:actors.get(ownerId)})).filter(b=>b.owner);
  match.time=packet.time;match.status=packet.status;match.mode=packet.mode;match.unlocked=packet.unlocked;match.hold=packet.throne.hold;match.holder=packet.throne.holder;match.contested=packet.throne.contested;match.winner=packet.throne.winner;match.localPlayerId=localId;
  if(match.guardian)match.guardian.hp=packet.throne.guardianHp;
  const authoritativePlayer=match.players.find(player=>player.id===localId);if(authoritativePlayer)reconcileLocalPrediction(authoritativePlayer);
  for(const id of networkVisuals.keys())if(!actors.has(id))networkVisuals.delete(id);
- for(const id of actorTimeline.keys())if(!actors.has(id))actorTimeline.delete(id);
  match.events.push(...packet.events.map(e=>restoreEvent(e,actors)));events();
  if(match.status!=='playing'&&status==='playing'){status=isLocalVictory()?'won':'lost';resetInputs();hud.result(match);}
 }
@@ -154,11 +151,18 @@ function reconcileLocalPrediction(authoritative){
  if(!localPrediction||!alive(authoritative)||!alive(localPrediction)){
   localPrediction={...authoritative};return;
  }
- const distErr=Math.hypot(authoritative.x-localPrediction.x,authoritative.z-localPrediction.z);
+ const dx=authoritative.x-localPrediction.x,dz=authoritative.z-localPrediction.z;
+ const distErr=Math.hypot(dx,dz);
  if((authoritative.inside!==localPrediction.inside&&distErr>2.2)||distErr>3.2){
   localPrediction={...authoritative};return;
  }
  Object.assign(localPrediction,{dead:authoritative.dead,deadAge:authoritative.deadAge,hp:authoritative.hp,maxHp:authoritative.maxHp,carry:authoritative.carry,hasCastlePass:authoritative.hasCastlePass,castleAccessEligible:authoritative.castleAccessEligible,shield:authoritative.shield,ward:authoritative.ward,warm:authoritative.warm,immune:authoritative.immune});
+ // Correct small drift a little at a time. Previously any error below the
+ // snap threshold was ignored, so on a high-latency connection the prediction
+ // drifted until it suddenly teleported back - visible as jitter.
+ if(distErr>.002){const correction=Math.min(distErr*.3,.45);localPrediction.x+=dx/distErr*correction;localPrediction.z+=dz/distErr*correction}
+ const dy=authoritative.y-localPrediction.y;
+ if(Math.abs(dy)>.002)localPrediction.y+=Math.sign(dy)*Math.min(Math.abs(dy)*.3,.2);
 }
 function predictLocalPlayer(authoritative,controls,dt){
  if(!localPrediction||!alive(authoritative)){localPrediction={...authoritative};return authoritative}
@@ -170,19 +174,14 @@ function predictLocalPlayer(authoritative,controls,dt){
  return {...authoritative,x:player.x,y:player.y,z:player.z,angle:player.angle,speed:player.speed,inside:player.inside,attack,mode:attack>0?localAction.mode:authoritative.mode};
 }
 function smoothNetworkActor(actor,dt){
- const tl=actorTimeline.get(actor.id);
- let tx=actor.x,ty=actor.y,tz=actor.z,ta=actor.angle;
- if(tl){
-  const span=Math.max(16,tl.currT-tl.prevT),renderAt=performance.now()-INTERP_DELAY_MS;
-  const moved=Math.hypot(tl.currX-tl.prevX,tl.currZ-tl.prevZ)>.01;
-  const alpha=Math.max(0,Math.min(moved?1.05:1,(renderAt-tl.prevT)/span));
-  tx=tl.prevX+(tl.currX-tl.prevX)*alpha;ty=tl.prevY+(tl.currY-tl.prevY)*Math.min(1,alpha);tz=tl.prevZ+(tl.currZ-tl.prevZ)*alpha;
-  const da=Math.atan2(Math.sin(tl.currAngle-tl.prevAngle),Math.cos(tl.currAngle-tl.prevAngle));
-  ta=tl.prevAngle+da*Math.min(1,alpha);
- }
+ // sampleActor interpolates between authoritative ticks on a steady render
+ // clock. Only a very light visual smoothing remains, to absorb the odd
+ // micro-correction without adding noticeable lag.
+ const sampled=sampleActor(snapshotBuffer,actor.id);
+ const tx=sampled?.x??actor.x,ty=sampled?.y??actor.y,tz=sampled?.z??actor.z,ta=sampled?.angle??actor.angle;
  let visual=networkVisuals.get(actor.id);
  if(!visual||visual.inside!==actor.inside||Math.hypot(tx-visual.x,tz-visual.z)>6){visual={x:tx,y:ty,z:tz,angle:ta,inside:actor.inside};networkVisuals.set(actor.id,visual)}
- else{const amount=1-Math.exp(-22*dt),angleError=Math.atan2(Math.sin(ta-visual.angle),Math.cos(ta-visual.angle));visual.x+=(tx-visual.x)*amount;visual.y+=(ty-visual.y)*amount;visual.z+=(tz-visual.z)*amount;visual.angle+=angleError*amount}
+ else{const amount=1-Math.exp(-40*dt),angleError=Math.atan2(Math.sin(ta-visual.angle),Math.cos(ta-visual.angle));visual.x+=(tx-visual.x)*amount;visual.y+=(ty-visual.y)*amount;visual.z+=(tz-visual.z)*amount;visual.angle+=angleError*amount}
  return {...actor,x:visual.x,y:visual.y,z:visual.z,angle:visual.angle};
 }
 function events(){const p=localPlayer();for(const e of match.events.splice(0)){const self=e.a===p,close=e.a&&dist(e.a,p)<11;
@@ -215,7 +214,10 @@ function visuals(dt,controls){const p=localPlayer(),isOnline=Boolean(networkGame
  iObjs.forEach(({o,r},i)=>{const a=match.items[i];o.visible=r.visible=a.cd<=0&&p.inside===(a.z<gate);o.position.y=.66+Math.sin(now*2.6+i)*.17;o.rotation.y=now*1.4+i;});
  world.beacon.visible=!p.inside&&!match.unlocked;world.sockets.forEach(({b,obj},i)=>{b.visible=obj.visible=match.relics[i].state==='socketed';obj.rotation.y=now*.63;});world.doors.position.y=match.unlocked?Math.min(6.6,world.doors.position.y+dt*4.6):0;
  world.throneRing.material.color.setHex(match.guardian.hp>0?0x8db9e2:match.contested?0xef8a95:0xffd383);world.throneRing.material.opacity=match.guardian.hp>0?.24:.74+Math.sin(now*3.5)*.17;
- playerPointer.visible=!menu&&alive(p);playerPointer.position.set(renderPlayer.x,.074,renderPlayer.z);playerPointer.rotation.z=renderPlayer.angle;if(isOnline&&status==='playing')for(const b of match.bolts){b.x+=b.dx*38*dt;b.z+=b.dz*38*dt;}fx.update(match,renderPlayer,dt,now);follow(renderPlayer);if(status==='playing')hud.update(match,renderPlayer,camera);renderer.render(scene,camera);
+ playerPointer.visible=!menu&&alive(p);playerPointer.position.set(renderPlayer.x,.074,renderPlayer.z);playerPointer.rotation.z=renderPlayer.angle;
+// Bolt positions stay authoritative: extrapolating them locally between
+// packets made them jump backwards whenever a delayed snapshot arrived.
+fx.update(match,renderPlayer,dt,now);follow(renderPlayer);if(status==='playing')hud.update(match,renderPlayer,camera);renderer.render(scene,camera);
 }
 function frame(ts){
  requestAnimationFrame(frame);const dt=previous?Math.min(.05,(ts-previous)/1000):.016;previous=ts;now+=dt;
@@ -224,6 +226,7 @@ function frame(ts){
   controls=input();
   if(!networkGame)step(match,controls,dt);
  }
+ if(networkGame)advanceNetClock(snapshotBuffer,dt*1000);
  visuals(dt,controls);
  if(status==='playing'){
   if(networkGame){

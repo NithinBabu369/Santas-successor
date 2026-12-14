@@ -121,7 +121,7 @@ function serializeState(room) {
 }
 
 
-function tickRoom(namespace, room) {
+function tickRoom(namespace, room, emit = true) {
   if (!room.game) return;
 
   if (room.game.status === 'playing') {
@@ -157,7 +157,7 @@ function tickRoom(namespace, room) {
   }
 
   room.tick += 1;
-  namespace.to(room.code).emit('siege:state', serializeState(room));
+  if (emit) namespace.to(room.code).emit('siege:state', serializeState(room));
 
   if (room.game.status !== 'playing') {
     room.status = 'finished';
@@ -223,23 +223,28 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
   let timer = null;
   let nextTickAt = performance.now() + FIXED_STEP * 1000;
 
-  function tick() {
+  function tick(emit = true) {
     for (const room of rooms.values()) {
-      if (room.status === 'playing') tickRoom(namespace, room);
+      if (room.status === 'playing') tickRoom(namespace, room, emit);
     }
   }
 
   function scheduleLoop() {
     if (!schedule || closed) return;
     const now = performance.now();
-    let steps = 0;
-    while (now >= nextTickAt && steps < 3) {
-      tick();
-      nextTickAt += FIXED_STEP * 1000;
-      steps += 1;
+    const tickMs = FIXED_STEP * 1000;
+    // Catch up missed simulation steps, but broadcast only one snapshot per
+    // loop. Emitting several snapshots in the same event-loop turn makes them
+    // arrive as a burst, which clients on a hosted server see as jitter.
+    const due = Math.max(0, Math.min(3, Math.floor((now - nextTickAt) / tickMs) + 1));
+    for (let step = 0; step < due; step += 1) {
+      tick(step === due - 1);
     }
-    if (now - nextTickAt > FIXED_STEP * 3000) {
-      nextTickAt = now + FIXED_STEP * 1000;
+    nextTickAt += due * tickMs;
+    // Drop any remaining backlog rather than spinning and emitting a burst of
+    // snapshots in consecutive event-loop turns.
+    if (nextTickAt < now) {
+      nextTickAt = now + tickMs;
     }
     const delay = Math.max(1, Math.min(16, Math.round(nextTickAt - performance.now())));
     timer = setTimeout(scheduleLoop, delay);
