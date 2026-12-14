@@ -15,7 +15,7 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const angleDelta = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
-export function createNetBuffer({ delayMs = 100, maxSnapshots = 8, catchUp = 0.35 } = {}) {
+export function createNetBuffer({ delayMs = 100, maxSnapshots = 10, catchUp = 0.6 } = {}) {
   return {
     delayMs,
     maxSnapshots,
@@ -48,7 +48,7 @@ export function advanceNetClock(buf, dtMs) {
   if (!buf || !buf.snapshots.length || !Number.isFinite(dtMs) || dtMs <= 0) return;
   const target = buf.snapshots[buf.snapshots.length - 1].time - buf.delayMs;
   const diff = target - buf.renderTime;
-  // Bounded correction: at most 90% slower or 35% faster than wall-clock time.
+  // Bounded correction: at most 90% slower or 60% faster than wall-clock time.
   // Bursts of snapshots and gaps are absorbed instead of producing a jump.
   const adjustment = clamp(diff, -dtMs * 0.9, dtMs * buf.catchUp);
   buf.renderTime = Math.max(buf.renderTime, buf.renderTime + dtMs + adjustment);

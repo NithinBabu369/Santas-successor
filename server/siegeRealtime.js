@@ -121,6 +121,12 @@ function serializeState(room) {
 }
 
 
+// How many fixed steps a loop that woke up at `now` should simulate and emit.
+// Keeping this separate makes the hosted-server catch-up behaviour testable.
+export function catchUpSteps(now, nextTickAt, tickMs, maxSteps = 6) {
+  return Math.max(0, Math.min(maxSteps, Math.floor((now - nextTickAt) / tickMs) + 1));
+}
+
 function tickRoom(namespace, room, emit = true) {
   if (!room.game) return;
 
@@ -233,16 +239,17 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
     if (!schedule || closed) return;
     const now = performance.now();
     const tickMs = FIXED_STEP * 1000;
-    // Catch up missed simulation steps, but broadcast only one snapshot per
-    // loop. Emitting several snapshots in the same event-loop turn makes them
-    // arrive as a burst, which clients on a hosted server see as jitter.
-    const due = Math.max(0, Math.min(3, Math.floor((now - nextTickAt) / tickMs) + 1));
+    // Emit a snapshot for every simulated catch-up tick. Hosted servers can
+    // run this loop slower than 30 Hz ( Render's free tier often manages only
+    // ~7 Hz ); collapsing catch-up ticks into one broadcast starves clients
+    // of state updates and is far more visible than a burst of snapshots.
+    // The client buffers snapshots by server tick, so bursts are smoothed out.
+    const due = catchUpSteps(now, nextTickAt, tickMs);
     for (let step = 0; step < due; step += 1) {
-      tick(step === due - 1);
+      tick();
     }
     nextTickAt += due * tickMs;
-    // Drop any remaining backlog rather than spinning and emitting a burst of
-    // snapshots in consecutive event-loop turns.
+    // Drop any remaining backlog rather than spinning in consecutive turns.
     if (nextTickAt < now) {
       nextTickAt = now + tickMs;
     }
