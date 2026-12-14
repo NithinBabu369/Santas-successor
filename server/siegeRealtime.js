@@ -120,52 +120,50 @@ function serializeState(room) {
   };
 }
 
+
 function tickRoom(namespace, room) {
   if (!room.game) return;
+
   if (room.game.status === 'playing') {
-    const now = performance.now();
     const controls = {};
+
     for (const player of room.game.players) {
       if (player.ai) continue;
+
       const packet = room.inputs.get(player.id);
-      if (!packet || now - packet.receivedAt > INPUT_TIMEOUT) {
+
+      if (!packet || performance.now() - packet.receivedAt > INPUT_TIMEOUT) {
         controls[player.id] = {};
         continue;
       }
+
       const input = { ...packet.input };
+
+      // Consume jump/use only once, even if the movement packet
+      // is reused across multiple server ticks.
       if (packet.consumedSequence === packet.sequence) {
         input.jump = false;
         input.use = false;
       } else {
         packet.consumedSequence = packet.sequence;
       }
-      if (input.hasPose && alive(player)) {
-        const lastPoseAt = room.poseTimes.get(player.id) ?? packet.receivedAt;
-        const elapsed = Math.max(FIXED_STEP, Math.min(0.35, ((now - lastPoseAt) / 1000) || FIXED_STEP));
-        room.poseTimes.set(player.id, now);
-        const dx = input.px - player.x;
-        const dz = input.pz - player.z;
-        const dist = Math.hypot(dx, dz);
-        const maxTravel = 9.2 * elapsed + 0.55;
-        const scale = dist > maxTravel && dist > 0 ? maxTravel / dist : 1;
-        move(room.game, player, dx * scale, dz * scale);
-        if (input.jump && player.y <= 0) {
-          room.game.events.push({ type: 'jump', a: player });
-        }
-        player.y = Math.max(0, Math.min(3.5, input.py));
-        input.syncedPose = true;
-        input.speed = input.pspeed;
-      }
+
+      // Let the authoritative server simulate movement using
+      // the same movement rules as the client prediction.
       controls[player.id] = input;
     }
+
     step(room.game, {}, FIXED_STEP, controls);
   }
+
   room.tick += 1;
   namespace.to(room.code).emit('siege:state', serializeState(room));
+
   if (room.game.status !== 'playing') {
     room.status = 'finished';
   }
 }
+
 
 function reply(ack, data, error) {
   if (typeof ack === 'function') ack(error ? { ok: false, error } : { ok: true, ...data });
