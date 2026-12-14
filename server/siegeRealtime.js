@@ -5,6 +5,10 @@ const rooms = new Map();
 const MAX_HUMANS = 10;
 const MIN_PARTICIPANTS = 4;
 const FIXED_STEP = 1 / 30;
+// A hosted server may only wake eight times a second. Simulating a fixed
+// 33 ms step each time makes the whole match run in slow motion; instead each
+// tick advances by the real elapsed time (bounded to avoid huge jumps).
+const MAX_STEP = 0.15;
 const INPUT_TIMEOUT = 400;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -121,13 +125,13 @@ function serializeState(room) {
 }
 
 
-// How many fixed steps a loop that woke up at `now` should simulate and emit.
-// Keeping this separate makes the hosted-server catch-up behaviour testable.
-export function catchUpSteps(now, nextTickAt, tickMs, maxSteps = 6) {
-  return Math.max(0, Math.min(maxSteps, Math.floor((now - nextTickAt) / tickMs) + 1));
+// Seconds of simulation a loop that woke at `now` should advance. Keeping this
+// separate makes the slow-host behaviour testable.
+export function elapsedStep(now, lastAt, maxStep = MAX_STEP) {
+  return Math.max(0, Math.min(maxStep, (now - lastAt) / 1000));
 }
 
-function tickRoom(namespace, room, emit = true) {
+function tickRoom(namespace, room, dt = FIXED_STEP, emit = true) {
   if (!room.game) return;
 
   if (room.game.status === 'playing') {
@@ -159,7 +163,7 @@ function tickRoom(namespace, room, emit = true) {
       controls[player.id] = input;
     }
 
-    step(room.game, {}, FIXED_STEP, controls);
+    step(room.game, {}, dt, controls);
   }
 
   room.tick += 1;
@@ -227,33 +231,25 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
   const namespace = io.of('/siege');
   let closed = false;
   let timer = null;
-  let nextTickAt = performance.now() + FIXED_STEP * 1000;
+  let lastStepAt = performance.now();
 
-  function tick(emit = true) {
+  function tick(dt = FIXED_STEP, emit = true) {
     for (const room of rooms.values()) {
-      if (room.status === 'playing') tickRoom(namespace, room, emit);
+      if (room.status === 'playing') tickRoom(namespace, room, dt, emit);
     }
   }
 
   function scheduleLoop() {
     if (!schedule || closed) return;
     const now = performance.now();
-    const tickMs = FIXED_STEP * 1000;
-    // Emit a snapshot for every simulated catch-up tick. Hosted servers can
-    // run this loop slower than 30 Hz ( Render's free tier often manages only
-    // ~7 Hz ); collapsing catch-up ticks into one broadcast starves clients
-    // of state updates and is far more visible than a burst of snapshots.
-    // The client buffers snapshots by server tick, so bursts are smoothed out.
-    const due = catchUpSteps(now, nextTickAt, tickMs);
-    for (let step = 0; step < due; step += 1) {
-      tick();
-    }
-    nextTickAt += due * tickMs;
-    // Drop any remaining backlog rather than spinning in consecutive turns.
-    if (nextTickAt < now) {
-      nextTickAt = now + tickMs;
-    }
-    const delay = Math.max(1, Math.min(16, Math.round(nextTickAt - performance.now())));
+    // Advance by real elapsed time, not a fixed 33 ms per wakeup. A host that
+    // only manages 8 loops a second still simulates 8 x ~125 ms = 1 s of game
+    // time, so matches never run in slow motion and bots keep proper speed.
+    const dt = elapsedStep(now, lastStepAt);
+    lastStepAt = now;
+    if (dt > 0) tick(dt);
+    const spent = performance.now() - now;
+    const delay = Math.max(1, Math.min(16, Math.round(FIXED_STEP * 1000 - spent)));
     timer = setTimeout(scheduleLoop, delay);
     timer.unref?.();
   }

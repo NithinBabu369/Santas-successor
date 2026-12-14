@@ -116,7 +116,7 @@ export function throneStep(s,dt){const boss=s.guardian;if(boss.hp>0||!s.unlocked
   if(!a){s.holder=null;s.hold=0;return;}
  }
  if(s.holder!==a.id){s.holder=a.id;s.hold=0;}s.hold=Math.min(HOLD,s.hold+dt);if(s.hold>=HOLD)end(s,a.id==='you'?'won':'lost',a.id);}
-export function step(s,input,dt,playerInputs={}){if(s.status!=='playing')return;dt=clamp(dt,0,.05);s.time+=dt;
+export function step(s,input,dt,playerInputs={}){if(s.status!=='playing')return;dt=clamp(dt,0,.15);s.time+=dt;
  for(const a of [...s.players,...s.mobs]){for(const name of ['cd','attack','flinch','stun','strike','ward','warm','immune','reject'])a[name]=Math.max(0,a[name]-dt);a.speed=0;if(a.dead>0){a.deadAge+=dt;a.dead=Math.max(0,a.dead-dt);if(a.dead===0){Object.assign(a,{x:a.spawn.x,z:a.spawn.z,inside:false,hp:a.maxHp,immune:3,cd:.25,deadAge:0,angle:0});event(s,'respawn',{a});}}else if(a.hp<=0)a.deadAge+=dt;}
  for(const o of s.items)o.cd=Math.max(0,o.cd-dt);
  for(const p of s.players){if(p.ai)continue;const controls=playerInputs[p.id]||(p===s.players[0]?input:{});if(!alive(p))continue;

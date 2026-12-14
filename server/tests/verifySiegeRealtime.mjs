@@ -151,10 +151,10 @@ for (const mode of ['solo', 'team']) {
   assert.equal(botHost.last('siege:started').args[0].status, 'playing');
   const botState = botHost.last('siege:state').args[0];
   assert.equal(botState.players.filter((player) => player.ai).length, 3);
-  manager.tick(false);
-  assert.equal(botHost.last('siege:state').args[0].tick, botState.tick, 'catch-up ticks must not emit a snapshot');
+  manager.tick(1 / 30, false);
+  assert.equal(botHost.last('siege:state').args[0].tick, botState.tick, 'silent ticks must not emit a snapshot');
   manager.tick();
-  assert.equal(botHost.last('siege:state').args[0].tick, botState.tick + 2, 'the final catch-up tick emits one snapshot');
+  assert.equal(botHost.last('siege:state').args[0].tick, botState.tick + 2, 'the next tick emits one snapshot');
   botHost.receive('disconnect');
 }
 assert.equal(manager.roomCount, 0);
