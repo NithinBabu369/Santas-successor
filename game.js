@@ -5,7 +5,7 @@ import {makeRig,pose} from './rig.js';
 import {createMatch,step,dist,alive,move} from './rules.js';
 import {buildEffects} from './effects.js';
 import {makeHUD,$} from './hud.js';
-import {createNetBuffer,resetNetBuffer,pushSnapshot,advanceNetClock,sampleActor} from './netBuffer.js';
+import {createNetBuffer,resetNetBuffer,pushSnapshot,sampleActor} from './netBuffer.js';
 const scene=new T.Scene();scene.fog=new T.FogExp2(0x9a91ae,.0135);
 const camera=new T.PerspectiveCamera(52,1,.094,196);
 const renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance',preserveDrawingBuffer:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,1.35));renderer.outputColorSpace=T.SRGBColorSpace;renderer.setClearColor(0x8183a2);$('view').append(renderer.domElement);const canvas=renderer.domElement;
@@ -14,11 +14,10 @@ const world=buildWorld(scene), fx=buildEffects(scene), hud=makeHUD();
 const heroRigs=new Map();const mobRigs=['krampus','goblin','goblin','guardian','relicBoss','relicMinion','relicBoss','relicMinion','relicBoss','relicMinion','gateWarden'].map(k=>makeRig(scene,k));
 const playerPointer=ring(scene,0xc6f4fb,0,.051,0,1,.06,.65);playerPointer.geometry.dispose();playerPointer.geometry=new T.RingGeometry(.90,1,12,1,Math.PI*.41,Math.PI*.18);
 const rObjs=[0,1,2].map(i=>{const obj=relic(scene,i),r=ring(scene,relicColors[i],0,.069,0,1.38,.065,.86);return {obj,r}});const passObj=item(scene,'castlePass'),passRing=ring(scene,0xffd06f,0,.076,0,.8,.07,.86);const iObjs=createMatch().items.map(({x,z,type})=>{const o=item(scene,type),r=ring(scene,{cocoa:0xf3b36a,shield:0x69f0ab,ward:0xc990ff}[type],x,.076,z,.68,.05,.69);o.position.set(x,.75,z);return {o,r}});
-// Render remote actors 100 ms (~3 server ticks) behind the newest snapshot.
-// The buffer in netBuffer.js advances at a steady rate so hostile network
-// jitter on hosted servers cannot make actors stutter or snap.
-const FIXED_NET_STEP=1/30,INTERP_DELAY_MS=100;
-let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer({delayMs:INTERP_DELAY_MS});const stick=$('stick');let freeLook=false,pointerLocked=false;
+// Hosted servers may broadcast well below 30 Hz. Remote actors are extrapolated
+// from the newest authoritative snapshot, so they stay smooth between packets.
+const FIXED_NET_STEP=1/30;
+let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer();const stick=$('stick');let freeLook=false,pointerLocked=false;
 const localPlayer=()=>match.players.find(a=>a.id===localId)||match.players[0];
 const isLocalVictory=(s=match,winnerId=s.winner)=>{const winner=s.players.find(a=>a.id===winnerId),local=s.players.find(a=>a.id===localId);return s.mode==='team'?Boolean(winner?.team&&winner.team===local?.team):winnerId===localId;};
 function heroRig(player){let rig=heroRigs.get(player.id);if(!rig||rig.style!==player.style){if(rig){scene.remove(rig.root);scene.remove(rig.shadow)}rig=makeRig(scene,'hero',player.style);rig.style=player.style;heroRigs.set(player.id,rig)}return rig;}
@@ -143,7 +142,7 @@ function applyMatchSnapshot(packet){
  match.players=sync(match.players,packet.players);match.mobs=sync(match.mobs,packet.mobs);const actors=new Map([...match.players,...match.mobs].map(a=>[a.id,a]));
  // Poses are timestamped with the authoritative server tick, not packet arrival time.
  const poses=new Map();
- for(const actor of actors.values())poses.set(actor.id,{x:actor.x,y:actor.y,z:actor.z,angle:actor.angle});
+ for(const actor of actors.values())poses.set(actor.id,{x:actor.x,y:actor.y,z:actor.z,angle:actor.angle,vx:actor.vx,vy:actor.vy,vz:actor.vz});
  pushSnapshot(snapshotBuffer,packet.tick,poses);
  match.relicGuards=packet.relicGuardIds.map(id=>actors.get(id)).filter(Boolean);match.gateWarden=actors.get(packet.gateWardenId);match.guardian=actors.get(packet.guardianId);
  match.relics=packet.relics.map(a=>({...a}));match.pass={...packet.pass};match.items=packet.items.map(a=>({...a}));match.bolts=packet.bolts.map(({ownerId,...bolt})=>({...bolt,owner:actors.get(ownerId)})).filter(b=>b.owner);
@@ -194,7 +193,7 @@ function smoothNetworkActor(actor,dt){
  const tx=sampled?.x??actor.x,ty=sampled?.y??actor.y,tz=sampled?.z??actor.z,ta=sampled?.angle??actor.angle;
  let visual=networkVisuals.get(actor.id);
  if(!visual||visual.inside!==actor.inside||Math.hypot(tx-visual.x,tz-visual.z)>6){visual={x:tx,y:ty,z:tz,angle:ta,inside:actor.inside};networkVisuals.set(actor.id,visual)}
- else{const amount=1-Math.exp(-40*dt),angleError=Math.atan2(Math.sin(ta-visual.angle),Math.cos(ta-visual.angle));visual.x+=(tx-visual.x)*amount;visual.y+=(ty-visual.y)*amount;visual.z+=(tz-visual.z)*amount;visual.angle+=angleError*amount}
+ else{const amount=1-Math.exp(-10*dt),angleError=Math.atan2(Math.sin(ta-visual.angle),Math.cos(ta-visual.angle));visual.x+=(tx-visual.x)*amount;visual.y+=(ty-visual.y)*amount;visual.z+=(tz-visual.z)*amount;visual.angle+=angleError*amount}
  return {...actor,x:visual.x,y:visual.y,z:visual.z,angle:visual.angle};
 }
 function events(){const p=localPlayer();for(const e of match.events.splice(0)){const self=e.a===p,close=e.a&&dist(e.a,p)<11;
@@ -239,7 +238,6 @@ function frame(ts){
   controls=input();
   if(!networkGame)step(match,controls,dt);
  }
- if(networkGame)advanceNetClock(snapshotBuffer,dt*1000);
  visuals(dt,controls);
  if(status==='playing'){
   if(networkGame){
