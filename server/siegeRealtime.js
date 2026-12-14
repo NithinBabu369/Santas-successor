@@ -1,4 +1,3 @@
-import { performance } from 'node:perf_hooks';
 import { alive, createMatch, move, step } from '../rules.js';
 
 const rooms = new Map();
@@ -142,7 +141,7 @@ function tickRoom(namespace, room, dt = FIXED_STEP, emit = true) {
 
       const packet = room.inputs.get(player.id);
 
-      if (!packet || performance.now() - packet.receivedAt > INPUT_TIMEOUT) {
+      if (!packet || Date.now() - packet.receivedAt > INPUT_TIMEOUT) {
         controls[player.id] = {};
         continue;
       }
@@ -253,7 +252,7 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
   const namespace = io.of('/siege');
   let closed = false;
   let timer = null;
-  let lastStepAt = performance.now();
+  let lastStepAt = Date.now();
 
   function tick(dt = FIXED_STEP, emit = true) {
     for (const room of rooms.values()) {
@@ -263,14 +262,14 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
 
   function scheduleLoop() {
     if (!schedule || closed) return;
-    const now = performance.now();
+    const now = Date.now();
     // Advance by real elapsed time, not a fixed 33 ms per wakeup. A host that
     // only manages 8 loops a second still simulates 8 x ~125 ms = 1 s of game
     // time, so matches never run in slow motion and bots keep proper speed.
     const dt = elapsedStep(now, lastStepAt);
     lastStepAt = now;
     if (dt > 0) tick(dt);
-    const spent = performance.now() - now;
+    const spent = Date.now() - now;
     const delay = Math.max(1, Math.min(16, Math.round(FIXED_STEP * 1000 - spent)));
     timer = setTimeout(scheduleLoop, delay);
     timer.unref?.();
@@ -475,7 +474,7 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
           previous.input.use = previous.input.use || input.use;
           previous.sequence += 1;
           previous.clientSeq = Math.max(previous.clientSeq || 0, clientSeq);
-          previous.receivedAt = performance.now();
+          previous.receivedAt = Date.now();
         }
         return;
       }
@@ -489,7 +488,7 @@ export function attachSiegeRealtime(io, { schedule = true } = {}) {
         sequence: (previous?.sequence || 0) + 1,
         consumedSequence: previous?.consumedSequence || 0,
         clientSeq,
-        receivedAt: performance.now(),
+        receivedAt: Date.now(),
         input
       });
     });

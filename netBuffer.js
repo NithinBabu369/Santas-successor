@@ -41,9 +41,27 @@ export function sampleActor(buf, id, nowMs = performance.now()) {
   const sample = latest.actors.get(id);
   if (!sample) return null;
   const elapsed = Math.min(MAX_EXTRAPOLATION_S, Math.max(0, (nowMs - latest.arrival) / 1000));
-  const vx = Number.isFinite(sample.vx) ? sample.vx : 0;
-  const vy = Number.isFinite(sample.vy) ? sample.vy : 0;
-  const vz = Number.isFinite(sample.vz) ? sample.vz : 0;
+  let vx = Number.isFinite(sample.vx) ? sample.vx : 0;
+  let vy = Number.isFinite(sample.vy) ? sample.vy : 0;
+  let vz = Number.isFinite(sample.vz) ? sample.vz : 0;
+  // The server's velocity is instantaneous and can be zero at the instant the
+  // snapshot is packed. Derive velocity from the two most recent positions as
+  // well, so moving actors don't freeze between low-rate snapshots.
+  for (let i = snaps.length - 2; i >= 0; i -= 1) {
+    const older = snaps[i].actors.get(id);
+    if (!older) continue;
+    const gap = (latest.arrival - snaps[i].arrival) / 1000;
+    if (gap < 0.04) continue;
+    const dvx = (sample.x - older.x) / gap;
+    const dvy = ((sample.y || 0) - (older.y || 0)) / gap;
+    const dvz = (sample.z - older.z) / gap;
+    if (Math.hypot(dvx, dvz) > 0.05 || Math.hypot(vx, vz) < 0.05) {
+      vx = Math.max(-9, Math.min(9, dvx));
+      vy = Math.max(-9, Math.min(9, dvy));
+      vz = Math.max(-9, Math.min(9, dvz));
+    }
+    break;
+  }
   const dx = Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, vx * elapsed));
   const dy = Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, vy * elapsed));
   const dz = Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, vz * elapsed));

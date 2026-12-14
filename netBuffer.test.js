@@ -44,6 +44,14 @@ test('a delayed, jittery, bursty feed keeps moving monotonically', () => {
   assert.ok(seen.at(-1) > 5);
 });
 
+test('derives motion from positions when packed velocity is zero', () => {
+  const buf = createNetBuffer();
+  pushSnapshot(buf, 0, pose(0, 0), 0);
+  pushSnapshot(buf, 1, pose(1, 0), 200);
+  const x = sampleActor(buf, 'hero', 300).x;
+  assert.ok(x > 1.4 && x < 1.6, `expected ~1.5 from derived 5 u/s velocity, got ${x}`);
+});
+
 test('stale/duplicate snapshots and missing actors are handled', () => {
   const buf = createNetBuffer();
   assert.equal(pushSnapshot(buf, 0, pose(0), 0), true);

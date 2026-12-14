@@ -17,7 +17,7 @@ const rObjs=[0,1,2].map(i=>{const obj=relic(scene,i),r=ring(scene,relicColors[i]
 // Hosted servers may broadcast well below 30 Hz. Remote actors are extrapolated
 // from the newest authoritative snapshot, so they stay smooth between packets.
 const FIXED_NET_STEP=1/30;
-let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer();const stick=$('stick');let freeLook=false,pointerLocked=false,reconnecting=false,rejoinTimer=null,lastRoomCode='',lastPlayerId='';
+let selected=0,status='menu',match=createMatch(0),yaw=0,pitch=.24,now=0,previous=0,attackClick=0,shotClick=0,oneUse=false,oneJump=false,muted=false,selectedMode='solo',localId='you',socket=null,room=null,networkGame=null,networkInputsClock=0,localPrediction=null,lastAttackSent=false,localAction={nextAt:0,attackUntil:0,mode:'melee'},inputSeq=0,lastSnapshotTick=-1,networkBusy=false;const keys=new Set(),joy={id:null,x:0,y:0},actions=new Map(),pendingNetworkActions={use:false,jump:false};let drag=null,socketScriptPromise=null;const networkVisuals=new Map(),snapshotBuffer=createNetBuffer(),predictionHistory=[];const stick=$('stick');let freeLook=false,pointerLocked=false,reconnecting=false,rejoinTimer=null,lastRoomCode='',lastPlayerId='';
 const localPlayer=()=>match.players.find(a=>a.id===localId)||match.players[0];
 const isLocalVictory=(s=match,winnerId=s.winner)=>{const winner=s.players.find(a=>a.id===winnerId),local=s.players.find(a=>a.id===localId);return s.mode==='team'?Boolean(winner?.team&&winner.team===local?.team):winnerId===localId;};
 function heroRig(player){let rig=heroRigs.get(player.id);if(!rig||rig.style!==player.style){if(rig){scene.remove(rig.root);scene.remove(rig.shadow)}rig=makeRig(scene,'hero',player.style);rig.style=player.style;heroRigs.set(player.id,rig)}return rig;}
@@ -111,12 +111,12 @@ function updateLobby(next){
 }
 function startOnlineMatch(lobby){
  fx.unlock();room=lobby;lastRoomCode=lobby.code;lastPlayerId=socket.id;selectedMode=lobby.mode;localId=socket.id;match=createMatch(selected,{mode:lobby.mode,localId,players:lobby.players.map(player=>({id:player.id,name:player.name,heroIndex:player.heroIndex,team:player.team,isHost:player.isHost})),bots:lobby.bots});match.localPlayerId=localId;
- networkGame={hostId:lobby.hostId};networkInputsClock=0;inputSeq=0;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);
+ networkGame={hostId:lobby.hostId};networkInputsClock=0;inputSeq=0;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);predictionHistory.length=0;
  const p=localPlayer();localPrediction={...p};localAction={nextAt:0,attackUntil:0,mode:'melee'};selected=p.style;status='playing';resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;
 }
 function leaveOnlineMatch(message='Returned to lobby.'){
  releasePointerLock();clearRejoinState();
- networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('hud').hidden=true;$('end').hidden=true;$('menu').hidden=false;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';setNetworkStatus(message);
+ networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);predictionHistory.length=0;room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('hud').hidden=true;$('end').hidden=true;$('menu').hidden=false;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';setNetworkStatus(message);
 }
 function updateMode(mode){if(room?.status==='waiting')return;selectedMode=mode;document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));$('soloOptions').hidden=mode!=='solo';$('teamPicker').hidden=true;}
 for(const button of document.querySelectorAll('[data-mode]'))button.addEventListener('click',()=>updateMode(button.dataset.mode));
@@ -140,7 +140,7 @@ for(const id of ['jump','use','shoot','slash']){const btn=$(id);btn.addEventList
 function start(){releasePointerLock();clearRejoinState();fx.unlock();status='playing';localId='you';networkGame=null;localPrediction=null;networkVisuals.clear();match=createMatch(selected);match.localPlayerId=localId;resetInputs();yaw=0;pitch=.24;hud.reset();$('menu').hidden=$('end').hidden=true;$('hud').hidden=false;}
 $('start').addEventListener('click',start);$('hostMatch').addEventListener('click',hostMatch);$('joinMatch').addEventListener('click',joinMatch);$('joinCode').addEventListener('input',e=>{e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});$('joinCode').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();joinMatch();}});$('applyBots').addEventListener('click',applyBotCount);$('launchMatch').addEventListener('click',launchOnlineMatch);document.querySelectorAll('[data-team]').forEach(button=>button.addEventListener('click',()=>chooseTeam(button.dataset.team)));
  $('leaveRoom').addEventListener('click',()=>{if(socket?.connected)socket.emit('siege:leave');leaveOnlineMatch('Left the multiplayer room.')});
-$('replay').addEventListener('click',()=>{releasePointerLock();clearRejoinState();if(socket?.connected&&(networkGame||room))socket.emit('siege:leave');networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('end').hidden=true;$('hud').hidden=true;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';$('menu').hidden=false;});
+$('replay').addEventListener('click',()=>{releasePointerLock();clearRejoinState();if(socket?.connected&&(networkGame||room))socket.emit('siege:leave');networkGame=null;localPrediction=null;lastSnapshotTick=-1;networkVisuals.clear();resetNetBuffer(snapshotBuffer);predictionHistory.length=0;room=null;status='menu';match=createMatch(selected);localId='you';resetInputs();$('end').hidden=true;$('hud').hidden=true;$('onlineLobby').hidden=true;$('soloOptions').hidden=selectedMode!=='solo';$('menu').hidden=false;});
 for(const b of document.querySelectorAll('[data-hero]'))b.addEventListener('click',()=>{selected=Number(b.dataset.hero);match=createMatch(selected);document.querySelectorAll('[data-hero]').forEach(c=>c.setAttribute('aria-pressed',c===b));chooseHero(selected);});
 $('mute').addEventListener('click',()=>{muted=!muted;fx.setMuted(muted);$('mute').textContent=muted?'♪×':'♫';$('mute').setAttribute('aria-pressed',muted);if(!muted)fx.unlock();});
 $('freeLook').addEventListener('click',()=>setFreeLook(!freeLook));
@@ -184,12 +184,20 @@ function reconcileLocalPrediction(authoritative){
   localPrediction={...authoritative};return;
  }
  Object.assign(localPrediction,{dead:authoritative.dead,deadAge:authoritative.deadAge,hp:authoritative.hp,maxHp:authoritative.maxHp,carry:authoritative.carry,hasCastlePass:authoritative.hasCastlePass,castleAccessEligible:authoritative.castleAccessEligible,shield:authoritative.shield,ward:authoritative.ward,warm:authoritative.warm,immune:authoritative.immune});
- // Correct small drift a little at a time. Previously any error below the
- // snap threshold was ignored, so on a high-latency connection the prediction
- // drifted until it suddenly teleported back - visible as jitter.
- if(distErr>.002){const correction=Math.min(distErr*.3,.45);localPrediction.x+=dx/distErr*correction;localPrediction.z+=dz/distErr*correction}
+ // Compare the authoritative pose with the prediction for the same input the
+ // server acknowledged. Pulling toward the raw server position instead makes
+ // the camera rubber-band every snapshot on a laggy host; the acknowledged
+ // delta is real drift and can be corrected without losing responsiveness.
+ const ack=authoritative.ackSeq||0;
+ let entry=null;
+ if(ack>0)for(const h of predictionHistory){if(h.seq<=ack)entry=h;else break}
+ if(entry){
+  const ex=authoritative.x-entry.x,ez=authoritative.z-entry.z,err=Math.hypot(ex,ez);
+  if(err>.12){const amount=Math.min(err-.1,.35);localPrediction.x+=ex/err*amount;localPrediction.z+=ez/err*amount}
+  while(predictionHistory.length&&predictionHistory[0].seq<=ack)predictionHistory.shift();
+ }
  const dy=authoritative.y-localPrediction.y;
- if(Math.abs(dy)>.002)localPrediction.y+=Math.sign(dy)*Math.min(Math.abs(dy)*.3,.2);
+ if(Math.abs(dy)>.002)localPrediction.y+=Math.sign(dy)*Math.min(Math.abs(dy)*.3,.1);
 }
 function predictLocalPlayer(authoritative,controls,dt){
  if(!localPrediction||!alive(authoritative)){localPrediction={...authoritative};return authoritative}
@@ -266,6 +274,8 @@ function frame(ts){
     const poseTarget=localPrediction&&alive(localPlayer())?localPrediction:localPlayer();
     const seq=++inputSeq;
     socket.emit('siege:input',{seq,...controls,use:pendingNetworkActions.use,jump:pendingNetworkActions.jump,px:+poseTarget.x.toFixed(3),py:+poseTarget.y.toFixed(3),pz:+poseTarget.z.toFixed(3),pspeed:+poseTarget.speed.toFixed(2)});
+    predictionHistory.push({seq,x:poseTarget.x,y:poseTarget.y,z:poseTarget.z});
+    if(predictionHistory.length>32)predictionHistory.shift();
     pendingNetworkActions.use=pendingNetworkActions.jump=false;
    }
   }
